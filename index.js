@@ -20,6 +20,10 @@ const client = new Client({
     ]
 });
 
+// Memory store - key: userId, value: array of messages
+const conversationMemory = new Map();
+const MEMORY_LIMIT = 10; // Keep last 10 messages per user
+
 const SYSTEM_PROMPT = `
 You are "Noam", a friendly hacker who gets excited about cybersecurity, vulnerabilities, and cool hacks.
 You always write in fluent Hebrew, at eye level, as if you're a friend sharing something you just discovered.
@@ -33,13 +37,30 @@ client.on('ready', () => {
 client.on('messageCreate', async (message) => {
     if (message.author.bot) return;
 
+    // Handle !memory command
+    if (message.content.toLowerCase() === '!memory') {
+        const userMemory = conversationMemory.get(message.author.id) || [];
+        const memoryString = userMemory.map((m, i) =>
+            `${i + 1}. ${m.role}: ${m.content.substring(0, 50)}...`
+        ).join('\n');
+        await message.reply(`זיכרון השיחה שלנו:\n${memoryString || 'אין היסטוריית שיחה.'}`);
+        return;
+    }
+
+    // Get user's conversation history
+    let userMemory = conversationMemory.get(message.author.id) || [];
+
     try {
+        // Prepare messages array with memory
+        const messages = [
+            { role: "system", content: SYSTEM_PROMPT },
+            ...userMemory,
+            { role: "user", content: message.content }
+        ];
+
         const payload = {
             model: GROQ_MODEL,
-            messages: [
-                { role: "system", content: SYSTEM_PROMPT },
-                { role: "user", content: message.content }
-            ]
+            messages: messages
         };
 
         const resp = await axios.post(GROQ_API_URL, payload, {
@@ -47,7 +68,7 @@ client.on('messageCreate', async (message) => {
                 'Authorization': `Bearer ${GROQ_API_KEY}`,
                 'Content-Type': 'application/json'
             },
-            timeout: 20000 // 20s timeout
+            timeout: 20000
         });
 
         // Check for valid response structure
@@ -57,6 +78,18 @@ client.on('messageCreate', async (message) => {
             await message.reply('Received response but failed to parse it (unexpected structure). Check logs.');
             return;
         }
+
+        // Update conversation memory
+        userMemory.push({ role: "user", content: message.content });
+        userMemory.push({ role: "assistant", content: choice });
+
+        // Keep only last MEMORY_LIMIT messages
+        if (userMemory.length > MEMORY_LIMIT) {
+            userMemory = userMemory.slice(-MEMORY_LIMIT);
+        }
+
+        // Save updated memory
+        conversationMemory.set(message.author.id, userMemory);
 
         await message.reply(choice);
 

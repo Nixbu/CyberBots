@@ -3,6 +3,8 @@ require('dotenv').config();
 const { Client, GatewayIntentBits } = require('discord.js');
 const axios = require('axios');
 const PersonaManager = require('./personas/PersonaManager');
+const NewsService = require('./services/NewsService');
+const AIService = require('./services/AIService');
 
 // Environment variables
 const {
@@ -21,17 +23,62 @@ const client = new Client({
     ]
 });
 
-// Initialize PersonaManager and Memory
+// Initialize services
 const personaManager = new PersonaManager();
+const newsService = new NewsService();
+const aiService = new AIService();
 const conversationMemory = new Map();
 const MEMORY_LIMIT = 10;
 
 client.on('ready', () => {
     console.log(`Logged in as ${client.user.tag}`);
+    // Start news scheduling for the default channel
+    const defaultChannel = client.channels.cache.first();
+    if (defaultChannel) {
+        newsService.scheduleNewsFetch(defaultChannel);
+    }
 });
 
 client.on('messageCreate', async (message) => {
     if (message.author.bot) return;
+
+    // Add news commands
+    if (message.content.toLowerCase() === '!news') {
+        try {
+            await message.reply('מחפש חדשות סייבר...');
+            const news = await newsService.fetchNews(); // Force fetch fresh news
+            const newsText = news.map(item =>
+                `📰 **${item.title}**\n🔗 ${item.link}\n`
+            ).slice(0, 5).join('\n');
+            await message.reply(newsText || 'אין חדשות זמינות כרגע.');
+        } catch (error) {
+            console.error('Error fetching news:', error);
+            await message.reply('התרחשה שגיאה בהבאת החדשות. נסה שוב מאוחר יותר.');
+        }
+        return;
+    }
+
+    if (message.content.toLowerCase() === '!hacktip') {
+        const currentPersona = personaManager.getPersona('hacking');
+        const tip = await currentPersona.generateHackingTip();
+        await message.reply(tip);
+        return;
+    }
+
+    if (message.content.toLowerCase() === '!vuln') {
+        try {
+            await message.reply('מחפש פרצות אבטחה...');
+            const vulnNews = newsService.getVulnerabilityNews();
+            const vulnText = vulnNews.map(item =>
+                `⚠️ **${item.title}**\n💡 ${item.description?.substring(0, 100)}...\n🔗 ${item.link}\n`
+            ).slice(0, 3).join('\n');
+            await message.reply(vulnText || 'אין פרצות אבטחה חדשות כרגע.');
+        } catch (error) {
+            console.error('Error fetching vulnerabilities:', error);
+            await message.reply('התרחשה שגיאה בהבאת פרצות האבטחה. נסה שוב מאוחר יותר.');
+        }
+        return;
+    }
 
     // Handle persona commands
     if (message.content.toLowerCase() === '!personas') {
@@ -62,6 +109,24 @@ client.on('messageCreate', async (message) => {
         return;
     }
 
+    // Add model selection commands
+    if (message.content.toLowerCase() === '!models') {
+        const models = aiService.getAvailableModels();
+        await message.reply(`מודלים זמינים:\n${models.join('\n')}`);
+        return;
+    }
+
+    if (message.content.toLowerCase().startsWith('!setmodel ')) {
+        const requestedModel = message.content.split(' ')[1];
+        if (aiService.getAvailableModels().includes(requestedModel)) {
+            conversationMemory.set(`${message.author.id}_model`, requestedModel);
+            await message.reply(`עברתי למודל ${requestedModel}!`);
+        } else {
+            await message.reply('מודל לא נמצא. השתמש ב-!models כדי לראות את האפשרויות הזמינות.');
+        }
+        return;
+    }
+
     // Get user's conversation history and selected persona
     let userMemory = conversationMemory.get(message.author.id) || [];
     const userPersonaType = conversationMemory.get(`${message.author.id}_persona`) || 'hacking';
@@ -75,25 +140,14 @@ client.on('messageCreate', async (message) => {
             { role: "user", content: message.content }
         ];
 
-        const payload = {
-            model: GROQ_MODEL,
-            messages: messages
-        };
+        // Get user's selected model or default to groq
+        const userModel = conversationMemory.get(`${message.author.id}_model`) || 'groq';
+        const modelName = aiService.getModelName(userModel);
 
-        const resp = await axios.post(GROQ_API_URL, payload, {
-            headers: {
-                'Authorization': `Bearer ${GROQ_API_KEY}`,
-                'Content-Type': 'application/json'
-            },
-            timeout: 20000
-        });
-
-        // Check for valid response structure
-        const choice = resp.data?.choices?.[0]?.message?.content;
+        // Use AIService instead of direct axios call
+        const choice = await aiService.generateResponse(userModel, messages);
         if (!choice) {
-            console.error('Invalid response from server:', resp.data);
-            await message.reply('Received response but failed to parse it (unexpected structure). Check logs.');
-            return;
+            throw new Error('No response from AI service');
         }
 
         // Update conversation memory
@@ -108,20 +162,12 @@ client.on('messageCreate', async (message) => {
         // Save updated memory
         conversationMemory.set(message.author.id, userMemory);
 
-        await message.reply(choice);
+        // Add model name to response
+        await message.reply(`[${modelName}]\n${choice}`);
 
     } catch (err) {
-        // Detailed error handling for diagnostics (without exposing keys)
-        if (err.response) {
-            console.error('HTTP error from Groq:', err.response.status, err.response.data);
-            await message.reply(`Groq error: ${err.response.status} — Check the logs.`);
-        } else if (err.request) {
-            console.error('No response received (network/DNS/proxy?):', err.message);
-            await message.reply('No response received from Groq. Possible network/DNS/proxy/firewall issue.');
-        } else {
-            console.error('Unexpected error:', err.message);
-            await message.reply('Unexpected error. Check logs.');
-        }
+        console.error('AI Service error:', err);
+        await message.reply('התרחשה שגיאה בשיחה עם הבוט. נסה שוב.');
     }
 });
 

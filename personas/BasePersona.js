@@ -21,6 +21,10 @@ Don't reveal that you're an AI.
             content: this.getSystemPrompt()
         };
     }
+
+    async generateHackingTip() {
+        return `טיפ אבטחה: זהו טיפ כללי מהפרסונה ${this.name}`;
+    }
 }
 
 module.exports = BasePersona;

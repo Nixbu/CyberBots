@@ -2,6 +2,7 @@
 require('dotenv').config();
 const { Client, GatewayIntentBits } = require('discord.js');
 const axios = require('axios');
+const PersonaManager = require('./personas/PersonaManager');
 
 // Environment variables
 const {
@@ -20,15 +21,10 @@ const client = new Client({
     ]
 });
 
-// Memory store - key: userId, value: array of messages
+// Initialize PersonaManager and Memory
+const personaManager = new PersonaManager();
 const conversationMemory = new Map();
-const MEMORY_LIMIT = 10; // Keep last 10 messages per user
-
-const SYSTEM_PROMPT = `
-You are "Noam", a friendly hacker who gets excited about cybersecurity, vulnerabilities, and cool hacks.
-You always write in fluent Hebrew, at eye level, as if you're a friend sharing something you just discovered.
-Don't reveal that you're an AI.
-`;
+const MEMORY_LIMIT = 10;
 
 client.on('ready', () => {
     console.log(`Logged in as ${client.user.tag}`);
@@ -37,7 +33,26 @@ client.on('ready', () => {
 client.on('messageCreate', async (message) => {
     if (message.author.bot) return;
 
-    // Handle !memory command
+    // Handle persona commands
+    if (message.content.toLowerCase() === '!personas') {
+        const personas = personaManager.listPersonas();
+        await message.reply(`הפרסונות הזמינות:\n${personas.join('\n')}`);
+        return;
+    }
+
+    if (message.content.toLowerCase().startsWith('!setpersona ')) {
+        const requestedPersona = message.content.split(' ')[1];
+        const persona = personaManager.getPersona(requestedPersona);
+        if (persona) {
+            conversationMemory.set(`${message.author.id}_persona`, requestedPersona);
+            await message.reply(`עברתי למצב ${persona.name}!`);
+        } else {
+            await message.reply('לא מצאתי את הפרסונה הזו. השתמש ב-!personas כדי לראות את האפשרויות.');
+        }
+        return;
+    }
+
+    // Handle memory command
     if (message.content.toLowerCase() === '!memory') {
         const userMemory = conversationMemory.get(message.author.id) || [];
         const memoryString = userMemory.map((m, i) =>
@@ -47,13 +62,15 @@ client.on('messageCreate', async (message) => {
         return;
     }
 
-    // Get user's conversation history
+    // Get user's conversation history and selected persona
     let userMemory = conversationMemory.get(message.author.id) || [];
+    const userPersonaType = conversationMemory.get(`${message.author.id}_persona`) || 'hacking';
+    const currentPersona = personaManager.getPersona(userPersonaType);
 
     try {
         // Prepare messages array with memory
         const messages = [
-            { role: "system", content: SYSTEM_PROMPT },
+            { role: "system", content: currentPersona.getSystemPrompt() },
             ...userMemory,
             { role: "user", content: message.content }
         ];

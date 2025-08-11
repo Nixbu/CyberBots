@@ -30,12 +30,21 @@ const aiService = new AIService();
 const conversationMemory = new Map();
 const MEMORY_LIMIT = 10;
 
-client.on('ready', () => {
+client.on('ready', async () => {
     console.log(`Logged in as ${client.user.tag}`);
-    // Start news scheduling for the default channel
-    const defaultChannel = client.channels.cache.first();
-    if (defaultChannel) {
-        newsService.scheduleNewsFetch(defaultChannel);
+
+    // Get the first text channel from the first guild
+    const guild = client.guilds.cache.first();
+    if (guild) {
+        const channel = guild.channels.cache.find(ch => ch.type === 0); // 0 is GUILD_TEXT
+        if (channel) {
+            console.log(`Found news channel: ${channel.name}`);
+            newsService.scheduleNewsFetch(channel);
+        } else {
+            console.error('No suitable text channel found for news');
+        }
+    } else {
+        console.error('Bot is not in any guild');
     }
 });
 
@@ -119,8 +128,11 @@ client.on('messageCreate', async (message) => {
     if (message.content.toLowerCase().startsWith('!setmodel ')) {
         const requestedModel = message.content.split(' ')[1];
         if (aiService.getAvailableModels().includes(requestedModel)) {
+            // Clear conversation history
+            conversationMemory.set(message.author.id, []);
+            // Set new model
             conversationMemory.set(`${message.author.id}_model`, requestedModel);
-            await message.reply(`עברתי למודל ${requestedModel}!`);
+            await message.reply(`עברתי למודל ${requestedModel}! היסטוריית השיחה נמחקה.`);
         } else {
             await message.reply('מודל לא נמצא. השתמש ב-!models כדי לראות את האפשרויות הזמינות.');
         }
@@ -154,20 +166,33 @@ client.on('messageCreate', async (message) => {
         userMemory.push({ role: "user", content: message.content });
         userMemory.push({ role: "assistant", content: choice });
 
-        // Keep only last MEMORY_LIMIT messages
         if (userMemory.length > MEMORY_LIMIT) {
             userMemory = userMemory.slice(-MEMORY_LIMIT);
         }
 
-        // Save updated memory
         conversationMemory.set(message.author.id, userMemory);
 
-        // Add model name to response
-        await message.reply(`[${modelName}]\n${choice}`);
+        // Add model name to response only in debug mode
+        const isDebugMode = conversationMemory.get(`${message.author.id}_debug`) || false;
+        const response = isDebugMode ? `[${modelName}]\n${choice}` : choice;
+        await message.reply(response);
 
     } catch (err) {
         console.error('AI Service error:', err);
         await message.reply('התרחשה שגיאה בשיחה עם הבוט. נסה שוב.');
+    }
+});
+
+// Add debug mode tracking to memory
+client.on('messageCreate', async (message) => {
+    if (message.author.bot) return;
+
+    // Add debug mode command
+    if (message.content.toLowerCase() === '!debug') {
+        const currentDebugState = conversationMemory.get(`${message.author.id}_debug`) || false;
+        conversationMemory.set(`${message.author.id}_debug`, !currentDebugState);
+        await message.reply(`מצב debug ${!currentDebugState ? 'מופעל ✅' : 'מבוטל ❌'}`);
+        return;
     }
 });
 

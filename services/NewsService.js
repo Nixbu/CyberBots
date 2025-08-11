@@ -19,6 +19,7 @@ class NewsService {
             }
         ];
         this.latestNews = [];
+        this.newsChannel = null;
         this.init();
     }
 
@@ -75,11 +76,32 @@ class NewsService {
     }
 
     scheduleNewsFetch(channel) {
+        if (!channel || !channel.send || typeof channel.send !== 'function') {
+            console.error('Invalid channel provided for news scheduling');
+            return;
+        }
+
+        this.newsChannel = channel;
+
+        // Initial fetch
+        this.fetchNews().then(() => {
+            console.log('Initial news fetch completed');
+        });
+
+        // Schedule periodic updates
         schedule.scheduleJob('*/30 * * * *', async () => {
-            const news = await this.fetchNews();
-            if (news.length > 0) {
-                const latestNews = news[0];
-                await channel.send(`🔥 חדשות סייבר חמות!\n${latestNews.title}\n${latestNews.link}`);
+            try {
+                const news = await this.fetchNews();
+                if (news.length > 0 && this.newsChannel) {
+                    const latestNews = news[0];
+                    try {
+                        await this.newsChannel.send(`🔥 חדשות סייבר חמות!\n${latestNews.title}\n${latestNews.link}`);
+                    } catch (sendError) {
+                        console.error('Error sending news to channel:', sendError);
+                    }
+                }
+            } catch (error) {
+                console.error('Error in scheduled news fetch:', error);
             }
         });
     }

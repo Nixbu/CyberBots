@@ -1,33 +1,71 @@
+require('dotenv').config();
 const { Worker } = require('worker_threads');
 const path = require('path');
-const { bots } = require('./config/bots');
+const { GatewayIntentBits } = require('discord.js');
+const DiscordBot = require('./index.js');
+
+const intents = [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent
+];
+
+const bots = [
+    {
+        name: "Rolly",
+        token: process.env.DISCORD_BOT_TOKEN,
+        personality: {
+            name: "Rolly",
+            expertise: "ethical hacking and penetration testing",
+            traits: [
+                "Excited about new vulnerabilities",
+                "Loves explaining exploit techniques",
+                "Always emphasizes responsible disclosure",
+                "Shares CTF experiences"
+            ],
+            promptStyle: {
+                preferredLength: "detailed",
+                technicalLevel: "high",
+                codeExamples: true,
+                format: "structured"
+            }
+        },
+        isNewsBot: false,
+        responseChance: 0.3,
+        intents: intents
+    },
+    {
+        name: "Nexus",
+        token: process.env.DISCORD_BOT_TOKEN_2,
+        personality: {
+            name: "Nexus",
+            expertise: "cyber security news and threat intelligence",
+            traits: [
+                "Always up to date with latest cyber news",
+                "Loves explaining complex attacks simply",
+                "Focuses on emerging threats",
+                "Provides actionable insights"
+            ],
+            promptStyle: {
+                preferredLength: "concise",
+                technicalLevel: "medium",
+                codeExamples: false,
+                format: "news-style"
+            }
+        },
+        isNewsBot: true,
+        responseChance: 0.4,
+        intents: intents
+    }
+];
 
 async function startBots() {
-    const workers = [];
-
-    for (const botConfig of bots) {
-        const worker = new Worker('./workers/botWorker.js', {
-            workerData: botConfig
-        });
-
-        worker.on('message', (message) => {
-            console.log(`[${botConfig.name}] ${message}`);
-        });
-
-        worker.on('error', (error) => {
-            console.error(`[${botConfig.name}] Error:`, error);
-        });
-
-        workers.push(worker);
+    try {
+        const botInstances = bots.map(config => new DiscordBot(config));
+        await Promise.all(botInstances.map(bot => bot.start()));
+    } catch (error) {
+        console.error('Error starting bots:', error);
     }
-
-    process.on('SIGINT', async () => {
-        console.log('Shutting down bots...');
-        for (const worker of workers) {
-            worker.terminate();
-        }
-        process.exit(0);
-    });
 }
 
-startBots().catch(console.error);
+startBots();

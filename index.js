@@ -1,29 +1,22 @@
 // index.js
 require('dotenv').config();
-const { Client, GatewayIntentBits } = require('discord.js');
-const PersonaManager = require('./personas/PersonaManager');
-const NewsService = require('./services/NewsService');
-const AIService = require('./services/AIService');
+const { Client } = require('discord.js');
+const AIService = require('./src/services/AIService');
+const NewsService = require('./src/services/NewsService');
+const { bots } = require('./src/config/bots');
 
 class DiscordBot {
     constructor(config) {
         this.config = config;
-        this.client = new Client({
-            intents: config.intents || [
-                GatewayIntentBits.Guilds,
-                GatewayIntentBits.GuildMessages,
-                GatewayIntentBits.MessageContent
-            ]
-        });
-
-        // Initialize services
-        this.personaManager = new PersonaManager();
-        this.newsService = new NewsService();
+        this.client = new Client({ intents: config.intents });
         this.aiService = new AIService();
         this.conversationMemory = new Map();
         this.MEMORY_LIMIT = 10;
 
-        // Bind event handlers
+        if (config.isNewsBot) {
+            this.newsService = new NewsService();
+        }
+
         this.client.on('ready', this.handleReady.bind(this));
         this.client.on('messageCreate', this.handleMessage.bind(this));
     }
@@ -31,12 +24,14 @@ class DiscordBot {
     async handleReady() {
         console.log(`${this.config.name} logged in as ${this.client.user.tag}`);
 
-        const guild = this.client.guilds.cache.first();
-        if (guild) {
-            const channel = guild.channels.cache.find(ch => ch.type === 0);
-            if (channel) {
-                console.log(`Found news channel: ${channel.name}`);
-                this.newsService.scheduleNewsFetch(channel);
+        if (this.config.isNewsBot) {
+            const guild = this.client.guilds.cache.first();
+            if (guild) {
+                const channel = guild.channels.cache.find(ch => ch.type === 0);
+                if (channel) {
+                    console.log(`Found news channel: ${channel.name}`);
+                    this.newsService.scheduleNewsFetch(channel);
+                }
             }
         }
     }
@@ -44,24 +39,98 @@ class DiscordBot {
     async handleMessage(message) {
         if (message.author.id === this.client.user.id) return;
 
-        // For bot messages, use random chance to decide whether to respond
         if (message.author.bot) {
             if (Math.random() > this.config.responseChance) {
                 return;
             }
         }
 
-        // Handle commands
         if (message.content.startsWith('!')) {
             await this.handleCommand(message);
             return;
         }
 
-        // Regular chat handling
         await this.handleChat(message);
     }
 
+    async handleChat(message) {
+        let userMemory = this.conversationMemory.get(message.author.id) || [];
+
+        try {
+            const messages = [
+                { role: "system", content: this.getSystemPrompt() },
+                ...userMemory,
+                { role: "user", content: message.content }
+            ];
+
+            const userModel = this.conversationMemory.get(`${message.author.id}_model`) || 'groq';
+            const modelName = this.aiService.getModelName(userModel);
+            const choice = await this.aiService.generateResponse(userModel, messages);
+
+            if (!choice) {
+                throw new Error('No response from AI service');
+            }
+
+            userMemory.push({ role: "user", content: message.content });
+            userMemory.push({ role: "assistant", content: choice });
+
+            if (userMemory.length > this.MEMORY_LIMIT) {
+                userMemory = userMemory.slice(-this.MEMORY_LIMIT);
+            }
+
+            this.conversationMemory.set(message.author.id, userMemory);
+
+            const isDebugMode = this.conversationMemory.get(`${message.author.id}_debug`) || false;
+            const response = isDebugMode ? `[${modelName}]\n${choice}` : choice;
+            await message.reply(response);
+
+        } catch (error) {
+            console.error('Error in chat handling:', error);
+            await message.reply('התרחשה שגיאה בעיבוד ההודעה. נסה שוב.');
+        }
+    }
+
     async handleCommand(message) {
+        if (message.content.toLowerCase() === '!help') {
+            const commonCommands = [
+                '`!help` - הצגת רשימת הפקודות',
+                '`!debug` - הפעלת/כיבוי מצב דיבאג',
+                '`!memory` - הצגת היסטוריית השיחה',
+                '`!models` - הצגת מודלים זמינים',
+                '`!setmodel <model>` - בחירת מודל AI'
+            ];
+
+            const specificCommands = this.config.isNewsBot ? [
+                '`!news` - קבלת חדשות סייבר עדכניות',
+                '`!vuln` - קבלת עדכוני פרצות אבטחה'
+            ] : [];
+
+            const commands = [
+                '**📋 פקודות:**',
+                ...commonCommands,
+                ...(specificCommands.length ? ['\n**🔔 פקודות מיוחדות:**', ...specificCommands] : [])
+            ].join('\n');
+
+            await message.reply(commands);
+            return;
+        }
+
+        // News commands - only available for news bot
+        if ((message.content.toLowerCase() === '!news' ||
+            message.content.toLowerCase() === '!vuln') &&
+            !this.config.isNewsBot) {
+            await message.reply('פקודה זו זמינה רק דרך בוט החדשות Nexus');
+            return;
+        }
+
+        // Debug mode command
+        if (message.content.toLowerCase() === '!debug') {
+            const currentDebugState = this.conversationMemory.get(`${message.author.id}_debug`) || false;
+            this.conversationMemory.set(`${message.author.id}_debug`, !currentDebugState);
+            await message.reply(`מצב debug ${!currentDebugState ? 'מופעל ✅' : 'מבוטל ❌'}`);
+            return;
+        }
+
         // Add news commands
         if (message.content.toLowerCase() === '!news') {
             try {
@@ -226,49 +295,21 @@ class DiscordBot {
         }
     }
 
-    async handleChat(message) {
-        // Get user's conversation history and selected persona
-        let userMemory = this.conversationMemory.get(message.author.id) || [];
-        const userPersonaType = this.conversationMemory.get(`${message.author.id}_persona`) || 'hacking';
-        const currentPersona = this.personaManager.getPersona(userPersonaType);
+    getSystemPrompt() {
+        const { personality } = this.config;
+        return `
+You are "${personality.name}", a cybersecurity expert specializing in ${personality.expertise}.
+Key traits: ${personality.traits.join(', ')}
 
-        try {
-            // Prepare messages array with memory
-            const messages = [
-                { role: "system", content: currentPersona.getSystemPrompt() },
-                ...userMemory,
-                { role: "user", content: message.content }
-            ];
+Response Style:
+- Length: ${personality.promptStyle.preferredLength}
+- Technical Level: ${personality.promptStyle.technicalLevel}
+- Include Code Examples: ${personality.promptStyle.codeExamples ? 'Yes' : 'No'}
+- Format: ${personality.promptStyle.format}
 
-            // Get user's selected model or default to groq
-            const userModel = this.conversationMemory.get(`${message.author.id}_model`) || 'groq';
-            const modelName = this.aiService.getModelName(userModel);
-
-            // Use AIService instead of direct axios call
-            const choice = await this.aiService.generateResponse(userModel, messages);
-            if (!choice) {
-                throw new Error('No response from AI service');
-            }
-
-            // Update conversation memory
-            userMemory.push({ role: "user", content: message.content });
-            userMemory.push({ role: "assistant", content: choice });
-
-            if (userMemory.length > this.MEMORY_LIMIT) {
-                userMemory = userMemory.slice(-this.MEMORY_LIMIT);
-            }
-
-            this.conversationMemory.set(message.author.id, userMemory);
-
-            // Add model name to response only in debug mode
-            const isDebugMode = this.conversationMemory.get(`${message.author.id}_debug`) || false;
-            const response = isDebugMode ? `[${modelName}]\n${choice}` : choice;
-            await message.reply(response);
-
-        } catch (error) {
-            console.error('Error in chat handling:', error);
-            await message.reply('התרחשה שגיאה בעיבוד ההודעה. נסה שוב.');
-        }
+Always write in fluent Hebrew, maintaining a professional yet engaging tone.
+Remember: You are ${personality.name}, focus on ${personality.expertise}.
+`;
     }
 
     async start() {
@@ -276,4 +317,15 @@ class DiscordBot {
     }
 }
 
-module.exports = DiscordBot;
+// Start the bots
+async function startBots() {
+    try {
+        const botInstances = bots.map(config => new DiscordBot(config));
+        await Promise.all(botInstances.map(bot => bot.start()));
+        console.log('All bots started successfully!');
+    } catch (error) {
+        console.error('Error starting bots:', error);
+    }
+}
+
+startBots();

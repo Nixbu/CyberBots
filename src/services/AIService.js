@@ -66,7 +66,56 @@ class AIService {
         if (!model) {
             throw new Error('Model not found');
         }
-        return await model.handler(messages);
+
+        // Get response from model
+        const response = await model.handler(messages);
+
+        // Split long responses into chunks of 1900 characters (leaving room for formatting)
+        if (response.length > 1900) {
+            const chunks = this.splitResponse(response);
+            return chunks[0] + "\n\n*(המשך בהודעה הבאה...)*";
+        }
+
+        return response;
+    }
+
+    splitResponse(text, maxLength = 1900) {
+        // Split by natural breakpoints
+        const chunks = [];
+        let currentChunk = "";
+
+        // Try to split by double newlines first
+        const paragraphs = text.split('\n\n');
+
+        for (const paragraph of paragraphs) {
+            if ((currentChunk + paragraph).length <= maxLength) {
+                currentChunk += (currentChunk ? '\n\n' : '') + paragraph;
+            } else {
+                // If current chunk is not empty, save it
+                if (currentChunk) {
+                    chunks.push(currentChunk);
+                    currentChunk = paragraph;
+                } else {
+                    // If paragraph itself is too long, split by sentences
+                    const sentences = paragraph.split(/(?<=[.!?])\s+/);
+                    for (const sentence of sentences) {
+                        if ((currentChunk + sentence).length <= maxLength) {
+                            currentChunk += (currentChunk ? ' ' : '') + sentence;
+                        } else {
+                            chunks.push(currentChunk);
+                            currentChunk = sentence;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Add the last chunk if not empty
+        if (currentChunk) {
+            chunks.push(currentChunk);
+        }
+
+        return chunks;
     }
 }
 

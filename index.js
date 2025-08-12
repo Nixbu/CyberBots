@@ -66,11 +66,11 @@ class DiscordBot {
             const userModel = this.conversationMemory.get(`${message.author.id}_model`) || 'groq';
             const modelName = this.aiService.getModelName(userModel);
             const choice = await this.aiService.generateResponse(userModel, messages);
-
             if (!choice) {
                 throw new Error('No response from AI service');
             }
 
+            // Update conversation memory
             userMemory.push({ role: "user", content: message.content });
             userMemory.push({ role: "assistant", content: choice });
 
@@ -80,9 +80,26 @@ class DiscordBot {
 
             this.conversationMemory.set(message.author.id, userMemory);
 
+            // Handle long responses
             const isDebugMode = this.conversationMemory.get(`${message.author.id}_debug`) || false;
-            const response = isDebugMode ? `[${modelName}]\n${choice}` : choice;
-            await message.reply(response);
+            const responsePrefix = isDebugMode ? `[${modelName}]\n` : '';
+
+            if (choice.includes("*(המשך בהודעה הבאה...)*")) {
+                // Send first part
+                await message.reply(responsePrefix + choice);
+
+                // Get and send remaining parts
+                const fullResponse = await this.aiService.generateResponse(userModel, messages, true);
+                const chunks = this.aiService.splitResponse(fullResponse);
+
+                // Send remaining chunks
+                for (let i = 1; i < chunks.length; i++) {
+                    await message.reply(responsePrefix + chunks[i]);
+                }
+            } else {
+                // Send single response
+                await message.reply(responsePrefix + choice);
+            }
 
         } catch (error) {
             console.error('Error in chat handling:', error);

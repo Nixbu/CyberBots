@@ -3,6 +3,7 @@ require('dotenv').config();
 const { Client } = require('discord.js');
 const AIService = require('./src/services/AIService');
 const NewsService = require('./src/services/NewsService');
+const ContentService = require('./src/services/ContentService');
 const { bots } = require('./src/config/bots');
 
 class DiscordBot {
@@ -39,12 +40,31 @@ class DiscordBot {
     async handleMessage(message) {
         if (message.author.id === this.client.user.id) return;
 
-        if (message.author.bot) {
-            if (Math.random() > this.config.responseChance) {
-                return;
-            }
+        const mentionedBots = message.mentions.users.filter(user =>
+            bots.some(bot => bot.name.toLowerCase() === user.username.toLowerCase())
+        );
+
+        const isDirectedToMe = mentionedBots.has(this.client.user.id) ||
+            (message.reference?.messageId &&
+                await message.channel.messages.fetch(message.reference.messageId)
+                    .then(msg => msg.author.id === this.client.user.id)
+                    .catch(() => false));
+
+        // Only respond if mentioned or quoted
+        if (message.author.bot && !isDirectedToMe) return;
+        if (!message.author.bot && mentionedBots.size && !isDirectedToMe) return;
+
+        // Check if message contains URL
+        const urlPattern = /(https?:\/\/[^\s]+)/g;
+        const urls = message.content.match(urlPattern);
+
+        if (urls) {
+            // Remove the site restriction - analyze any URL
+            await this.handleNewsArticleRequest(message, urls[0]);
+            return;
         }
 
+        // Continue with regular message handling
         if (message.content.startsWith('!')) {
             await this.handleCommand(message);
             return;
@@ -57,8 +77,18 @@ class DiscordBot {
         let userMemory = this.conversationMemory.get(message.author.id) || [];
 
         try {
+            // Check if request requires detailed response
+            const needsDetailedResponse = this.config.personality.promptStyle.detailedTriggers
+                .some(trigger => message.content.toLowerCase().includes(trigger));
+
+            const responseLength = needsDetailedResponse ?
+                "detailed" : this.config.personality.promptStyle.defaultLength;
+
+            // Add length preference to system prompt
+            const systemPrompt = this.getSystemPrompt(responseLength);
+
             const messages = [
-                { role: "system", content: this.getSystemPrompt() },
+                { role: "system", content: systemPrompt },
                 ...userMemory,
                 { role: "user", content: message.content }
             ];
@@ -136,7 +166,7 @@ class DiscordBot {
         if ((message.content.toLowerCase() === '!news' ||
             message.content.toLowerCase() === '!vuln') &&
             !this.config.isNewsBot) {
-            await message.reply('פקודה זו זמינה רק דרך בוט החדשות Nexus');
+            await message.reply('פקודה זו זמינה רק דרך בוט החדשות CyberBot2');
             return;
         }
 
@@ -312,37 +342,114 @@ class DiscordBot {
         }
     }
 
-    getSystemPrompt() {
+    getSystemPrompt(responseLength = 'concise') {
         const { personality } = this.config;
         return `
-You are "${personality.name}", a cybersecurity expert specializing in ${personality.expertise}.
+You are "${personality.name}", a ${this.config.gender === 'female' ? 'female' : 'male'} cybersecurity expert specializing in ${personality.expertise}.
 Key traits: ${personality.traits.join(', ')}
 
 Response Style:
-- Length: ${personality.promptStyle.preferredLength}
+- Length: ${responseLength}
 - Technical Level: ${personality.promptStyle.technicalLevel}
 - Include Code Examples: ${personality.promptStyle.codeExamples ? 'Yes' : 'No'}
 - Format: ${personality.promptStyle.format}
 
+Response Length Guidelines:
+- For concise responses: Keep it under 200 words, focus on key points
+- For detailed responses: Provide comprehensive explanations with examples
+
 Always write in fluent Hebrew, maintaining a professional yet engaging tone.
 Remember: You are ${personality.name}, focus on ${personality.expertise}.
+Use appropriate gender forms in Hebrew based on being ${this.config.gender === 'female' ? 'female' : 'male'}.
 `;
     }
 
+    // Add new method for handling article requests
+    async handleNewsArticleRequest(message, url) {
+        try {
+            await message.reply('מנתח את הכתבה... 🔍');
+            console.log(`Starting article analysis for URL: ${url}`);
+
+            const contentService = new ContentService();
+            const article = await contentService.fetchArticleContent(url);
+
+            if (!article.content || article.content.length < 100) {
+                console.log(`Article content too short: ${article.content?.length || 0} chars`);
+                throw new Error('Article content too short or empty');
+            }
+
+            console.log(`Successfully fetched article: "${article.title}" (${article.content.length} chars)`);
+
+            const messages = [
+                {
+                    role: "system",
+                    content: `As ${this.config.name}, analyze this cyber security article and provide insights in Hebrew:
+Title: ${article.title}
+Content: ${article.content}
+Source: ${article.source}
+URL: ${article.url}
+
+Provide the following in your analysis:
+1. Main points and key findings
+2. Potential impact on cyber security
+3. Recommendations if applicable
+4. Your professional opinion
+
+Keep it concise unless asked for more details.`
+                },
+                {
+                    role: "user",
+                    content: "תוכל/י לנתח את הכתבה הזו ולתת לי את הנקודות העיקריות?"
+                }
+            ];
+
+            const response = await this.aiService.generateResponse(
+                this.conversationMemory.get(`${message.author.id}_model`) || 'groq',
+                messages
+            );
+
+            await message.reply(response);
+
+        } catch (error) {
+            console.error('Error analyzing article:', error);
+            let errorMessage = 'סליחה, לא הצלחתי לנתח את הכתבה. ';
+
+            if (error.message.includes('too short')) {
+                errorMessage = 'לא הצלחתי למצוא את תוכן הכתבה באופן תקין. אנא נסה שוב או העתק את התוכן ישירות.';
+            } else if (error.message.includes('ECONNREFUSED') || error.message.includes('403')) {
+                errorMessage = 'האתר חוסם גישה כרגע. אנא העתק את תוכן הכתבה ישירות.';
+            } else {
+                errorMessage += 'אנא נסה שוב מאוחר יותר או העתק את תוכן הכתבה ישירות.';
+            }
+
+            await message.reply(errorMessage);
+        }
+    }
+
     async start() {
-        await this.client.login(this.config.token);
+        try {
+            await this.client.login(this.config.token);
+            return this;
+        } catch (error) {
+            console.error(`Failed to start bot ${this.config.name}:`, error);
+            throw error;
+        }
     }
 }
 
-// Start the bots
-async function startBots() {
-    try {
-        const botInstances = bots.map(config => new DiscordBot(config));
-        await Promise.all(botInstances.map(bot => bot.start()));
-        console.log('All bots started successfully!');
-    } catch (error) {
-        console.error('Error starting bots:', error);
-    }
-}
+module.exports = DiscordBot;
 
-startBots();
+// If this is the main file being run
+if (require.main === module) {
+    async function startBots() {
+        try {
+            const botInstances = bots.map(config => new DiscordBot(config));
+            await Promise.all(botInstances.map((bot) => bot.start())); // Fixed syntax with proper parentheses
+            console.log('All bots started successfully!');
+        } catch (error) {
+            console.error('Error starting bots:', error);
+        }
+    }
+
+    startBots();
+}

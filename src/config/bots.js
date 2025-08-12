@@ -3,6 +3,8 @@ const { GatewayIntentBits } = require('discord.js');
 const DISCORD_INTENTS = [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent,
+    GatewayIntentBits.GuildMessageReactions,
     GatewayIntentBits.MessageContent
 ];
 
@@ -10,6 +12,7 @@ module.exports = {
     bots: [
         {
             name: "Rolly",
+            gender: "male",
             token: process.env.DISCORD_BOT_TOKEN,
             personality: {
                 name: "Rolly",
@@ -21,7 +24,8 @@ module.exports = {
                     "Shares CTF experiences"
                 ],
                 promptStyle: {
-                    preferredLength: "detailed",
+                    defaultLength: "concise",
+                    detailedTriggers: ["explain in detail", "elaborate", "tell me more", "explain how", "deep dive"],
                     technicalLevel: "high",
                     codeExamples: true,
                     format: "structured"
@@ -32,19 +36,22 @@ module.exports = {
             intents: DISCORD_INTENTS
         },
         {
-            name: "Nexus",
+            name: "CyberBot2",  // Changed from Luna temporarily
+            gender: "female",
             token: process.env.DISCORD_BOT_TOKEN_2,
             personality: {
-                name: "Nexus",
+                name: "CyberBot2",  // Changed from Luna temporarily
                 expertise: "cyber security news and threat intelligence",
                 traits: [
                     "Always up to date with latest cyber news",
                     "Loves explaining complex attacks simply",
                     "Focuses on emerging threats",
-                    "Provides actionable insights"
+                    "Provides actionable insights",
+                    "Has a keen eye for patterns in cyber attacks"
                 ],
                 promptStyle: {
-                    preferredLength: "concise",
+                    defaultLength: "concise",
+                    detailedTriggers: ["explain in detail", "elaborate", "tell me more", "explain how", "deep dive"],
                     technicalLevel: "medium",
                     codeExamples: false,
                     format: "news-style"

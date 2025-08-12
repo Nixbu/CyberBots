@@ -15,7 +15,8 @@ class AIService {
         ]);
 
         this.genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-        this.geminiModel = this.genAI.getGenerativeModel({ model: "gemini-pro" });
+        // Updated model name to gemini-2.0-flash
+        this.geminiModel = "gemini-2.0-flash";
     }
 
     async callGroq(messages) {
@@ -44,9 +45,26 @@ class AIService {
 
             const fullPrompt = `${systemPrompt}\n\nContext:\n${context}\n\nUser: ${userMessage}`;
 
-            const result = await this.geminiModel.generateContent(fullPrompt);
-            const response = await result.response;
-            return response.text();
+            // Using direct API call instead of SDK due to version issues
+            const response = await axios.post(
+                `https://generativelanguage.googleapis.com/v1beta/models/${this.geminiModel}:generateContent`,
+                {
+                    contents: [{
+                        parts: [{
+                            text: fullPrompt
+                        }]
+                    }]
+                },
+                {
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'x-goog-api-key': process.env.GEMINI_API_KEY
+                    }
+                }
+            );
+
+            // Extract the generated text from response
+            return response.data.candidates[0].content.parts[0].text;
         } catch (error) {
             console.error('Gemini API Error:', error);
             throw error;

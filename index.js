@@ -55,10 +55,26 @@ client.on('messageCreate', async (message) => {
     if (message.content.toLowerCase() === '!news') {
         try {
             await message.reply('מחפש חדשות סייבר...');
-            const news = await newsService.fetchNews(); // Force fetch fresh news
+            const news = await newsService.fetchNews();
             const newsText = news.map(item =>
                 `📰 **${item.title}**\n🔗 ${item.link}\n`
             ).slice(0, 5).join('\n');
+
+            // Add news to conversation memory
+            let userMemory = conversationMemory.get(message.author.id) || [];
+            userMemory.push({
+                role: "system",
+                content: `Recent Cyber News:\n${news.slice(0, 5).map(item =>
+                    `Title: ${item.title}\nLink: ${item.link}\n`
+                ).join('\n')}`
+            });
+
+            // Keep memory within limit
+            if (userMemory.length > MEMORY_LIMIT) {
+                userMemory = userMemory.slice(-MEMORY_LIMIT);
+            }
+            conversationMemory.set(message.author.id, userMemory);
+
             await message.reply(newsText || 'אין חדשות זמינות כרגע.');
         } catch (error) {
             console.error('Error fetching news:', error);
@@ -81,6 +97,22 @@ client.on('messageCreate', async (message) => {
             const vulnText = vulnNews.map(item =>
                 `⚠️ **${item.title}**\n💡 ${item.description?.substring(0, 100)}...\n🔗 ${item.link}\n`
             ).slice(0, 3).join('\n');
+
+            // Add vulnerabilities to conversation memory
+            let userMemory = conversationMemory.get(message.author.id) || [];
+            userMemory.push({
+                role: "system",
+                content: `Recent Vulnerabilities:\n${vulnNews.slice(0, 3).map(item =>
+                    `Title: ${item.title}\nDescription: ${item.description?.substring(0, 100)}\nLink: ${item.link}\n`
+                ).join('\n')}`
+            });
+
+            // Keep memory within limit
+            if (userMemory.length > MEMORY_LIMIT) {
+                userMemory = userMemory.slice(-MEMORY_LIMIT);
+            }
+            conversationMemory.set(message.author.id, userMemory);
+
             await message.reply(vulnText || 'אין פרצות אבטחה חדשות כרגע.');
         } catch (error) {
             console.error('Error fetching vulnerabilities:', error);

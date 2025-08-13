@@ -166,7 +166,7 @@ class DiscordBot {
         if ((message.content.toLowerCase() === '!news' ||
             message.content.toLowerCase() === '!vuln') &&
             !this.config.isNewsBot) {
-            await message.reply('פקודה זו זמינה רק דרך בוט החדשות CyberBot2');
+            await message.reply('פקודה זו זמינה רק דרך בוט החדשות Luna');
             return;
         }
 

@@ -36,11 +36,11 @@ module.exports = {
             intents: DISCORD_INTENTS
         },
         {
-            name: "CyberBot2",  // Changed from Luna temporarily
+            name: "Luna",  // Changed from CyberBot2
             gender: "female",
             token: process.env.DISCORD_BOT_TOKEN_2,
             personality: {
-                name: "CyberBot2",  // Changed from Luna temporarily
+                name: "Luna",  // Changed from CyberBot2
                 expertise: "cyber security news and threat intelligence",
                 traits: [
                     "Always up to date with latest cyber news",
@@ -59,7 +59,7 @@ module.exports = {
             },
             isNewsBot: true,
             responseChance: 0.4,
-            intents: DISCORD_INTENTS
+            intents: ['Guilds', 'GuildMessages', 'MessageContent', 'GuildMembers']
         }
     ]
 };

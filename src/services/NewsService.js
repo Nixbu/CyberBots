@@ -1,28 +1,12 @@
 // src/services/NewsService.js - Improved version
 const Parser = require('rss-parser');
 const schedule = require('node-schedule');
+const rssConfig = require('../config/rssFeeds');
 
 class NewsService {
-    constructor() {
+    constructor(categories = ['cybersecurity']) {
         this.parser = new Parser();
-        this.newsFeeds = [
-            {
-                name: 'TheHackerNews',
-                url: 'https://feeds.feedburner.com/TheHackersNews',
-                retryCount: 0
-            },
-            {
-                name: 'SecurityWeek',
-                url: 'https://www.securityweek.com/feed/',
-                retryCount: 0
-            },
-            {
-                name: 'BleepingComputer',
-                url: 'https://www.bleepingcomputer.com/feed/',
-                retryCount: 0
-            }
-        ];
-
+        this.newsFeeds = this.loadFeedsByCategories(categories);
         // Cache settings
         this.cache = {
             news: [],
@@ -424,6 +408,97 @@ class NewsService {
         }
 
         return health;
+    }
+
+    loadFeedsByCategories(categories) {
+        let feeds = [];
+
+        categories.forEach(category => {
+            if (rssConfig[category]) {
+                feeds = [...feeds, ...rssConfig[category].map(feed => ({
+                    ...feed,
+                    retryCount: 0
+                }))];
+            }
+        });
+
+        console.log(`📡 Loaded ${feeds.length} RSS feeds from categories: ${categories.join(', ')}`);
+        return feeds;
+    }
+
+    async testRSSFeed(url, name = 'Test Feed') {
+        console.log(`🧪 Testing RSS feed: ${name}`);
+        console.log(`🔗 URL: ${url}`);
+
+        try {
+            const startTime = Date.now();
+            const feedData = await this.parser.parseURL(url);
+            const responseTime = Date.now() - startTime;
+
+            const result = {
+                success: true,
+                name: name,
+                url: url,
+                title: feedData.title,
+                description: feedData.description,
+                itemCount: feedData.items?.length || 0,
+                responseTime: `${responseTime}ms`,
+                lastItemDate: feedData.items?.[0]?.pubDate || null,
+                language: feedData.language || 'unknown',
+                sampleItems: feedData.items?.slice(0, 3).map(item => ({
+                    title: item.title,
+                    date: item.pubDate
+                })) || []
+            };
+
+            console.log('✅ RSS Feed Test Results:');
+            console.log(`   Title: ${result.title}`);
+            console.log(`   Items: ${result.itemCount}`);
+            console.log(`   Response Time: ${result.responseTime}`);
+            console.log(`   Latest Item: ${result.lastItemDate}`);
+
+            return result;
+
+        } catch (error) {
+            console.error('❌ RSS Feed Test Failed:', error.message);
+            return {
+                success: false,
+                name: name,
+                url: url,
+                error: error.message
+            };
+        }
+    }
+
+    async testAllFeeds() {
+        console.log('🔍 Testing all configured RSS feeds...\n');
+
+        const results = [];
+
+        for (const feed of this.newsFeeds) {
+            const result = await this.testRSSFeed(feed.url, feed.name);
+            results.push(result);
+
+            // המתנה קצרה בין בדיקות
+            await this.sleep(1000);
+        }
+
+        // סיכום
+        const successful = results.filter(r => r.success).length;
+        const failed = results.filter(r => !r.success).length;
+
+        console.log('\n📊 Test Summary:');
+        console.log(`✅ Successful: ${successful}`);
+        console.log(`❌ Failed: ${failed}`);
+
+        if (failed > 0) {
+            console.log('\n❌ Failed Feeds:');
+            results.filter(r => !r.success).forEach(result => {
+                console.log(`   - ${result.name}: ${result.error}`);
+            });
+        }
+
+        return results;
     }
 }
 

@@ -21,8 +21,62 @@ class CommandHandler {
             ['vuln', this.handleVulnerabilities.bind(this)],
             ['personas', this.handlePersonas.bind(this)],
             ['setpersona', this.handleSetPersona.bind(this)],
-            ['hacktip', this.handleHackTip.bind(this)]
+            ['hacktip', this.handleHackTip.bind(this)],
+            ['testfeed', this.handleTestFeed.bind(this)],
+            ['feedstats', this.handleFeedStats.bind(this)]
         ]);
+    }
+    async handleTestFeed(message) {
+        const args = message.content.split(' ');
+        if (args.length < 2) {
+            await message.reply('שימוש: `!testfeed <url> [name]`');
+            return;
+        }
+
+        const url = args[1];
+        const name = args.slice(2).join(' ') || 'Test Feed';
+
+        await message.reply('🧪 בודק RSS feed...');
+
+        try {
+            const result = await this.newsService.testRSSFeed(url, name);
+
+            if (result.success) {
+                const response = `✅ **RSS Feed תקין!**
+📰 **כותרת:** ${result.title}
+📊 **מספר פריטים:** ${result.itemCount}
+⏱️ **זמן תגובה:** ${result.responseTime}
+📅 **פריט אחרון:** ${result.lastItemDate}
+🌐 **שפה:** ${result.language}
+
+**פריטים לדוגמא:**
+${result.sampleItems.map(item => `• ${item.title}`).join('\n')}`;
+
+                await message.reply(response);
+            } else {
+                await message.reply(`❌ בדיקת RSS נכשלה: ${result.error}`);
+            }
+        } catch (error) {
+            await message.reply('❌ שגיאה בבדיקת ה-RSS');
+        }
+    }
+
+    async handleFeedStats(message) {
+        if (!this.config.isNewsBot) {
+            await message.reply('פקודה זו זמינה רק דרך בוט החדשות');
+            return;
+        }
+
+        const stats = this.newsService.getStats();
+        const response = `📊 **סטטיסטיקות RSS:**
+🔄 **בקשות כולל:** ${stats.totalRequests}
+✅ **מוצלחות:** ${stats.successfulRequests}  
+❌ **כשלות:** ${stats.failedRequests}
+🗑️ **כפילויות מסוננות:** ${stats.duplicatesFiltered}
+💾 **פריטים בזיכרון:** ${stats.cacheSize}
+📡 **מספר feeds:** ${stats.feedsConfigured}`;
+
+        await message.reply(response);
     }
 
     async handleCommand(message) {

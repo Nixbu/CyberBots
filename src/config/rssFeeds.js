@@ -21,7 +21,17 @@ module.exports = {
             category: 'general',
             priority: 'high',
             language: 'en'
-        }
+        },
+
+        {
+            name: 'Wiz.io',
+            url: 'https://www.wiz.io/feed/rss.xml',
+            category: 'cloud-security',
+            priority: 'high',
+            language: 'en'
+        },
+
+
     ],
 
     // קטגוריות נוספות

@@ -1,4 +1,4 @@
-// index.js - Refactored version
+// index.js - Updated with category support
 require('dotenv').config();
 const { Client } = require('discord.js');
 const AIService = require('./src/services/AIService');
@@ -15,9 +15,15 @@ class DiscordBot {
         this.conversationMemory = new Map();
         this.MEMORY_LIMIT = 10;
 
-        // Initialize news service if needed
+        // Initialize news service if needed with specified categories
         if (config.isNewsBot) {
-            this.newsService = new NewsService();
+            const categories = config.newsCategories || ['cybersecurity'];
+            this.newsService = new NewsService(categories);
+
+            // Enable debug mode if environment variable is set
+            if (process.env.NEWS_DEBUG === 'true') {
+                this.newsService.enableDebugMode();
+            }
         }
 
         // Initialize command handler
@@ -26,6 +32,7 @@ class DiscordBot {
         // Set up event listeners
         this.client.on('ready', this.handleReady.bind(this));
         this.client.on('messageCreate', this.handleMessage.bind(this));
+        this.client.on('error', this.handleError.bind(this));
     }
 
     async handleReady() {
@@ -36,13 +43,33 @@ class DiscordBot {
         }
     }
 
+    async handleError(error) {
+        console.error(`Discord client error for ${this.config.name}:`, error);
+    }
+
     async initializeNewsBot() {
         const guild = this.client.guilds.cache.first();
         if (guild) {
             const channel = guild.channels.cache.find(ch => ch.type === 0);
             if (channel) {
                 console.log(`Found news channel: ${channel.name}`);
+                console.log(`News categories: ${this.config.newsCategories?.join(', ') || 'cybersecurity'}`);
+
+                // Schedule news fetching
                 this.newsService.scheduleNewsFetch(channel);
+
+                // Run initial health check
+                try {
+                    const health = await this.newsService.healthCheck();
+                    console.log('📊 News service health check:', {
+                        status: health.status,
+                        workingFeeds: Object.entries(health.feeds).filter(([_, status]) => status.status === 'ok').length,
+                        totalFeeds: Object.keys(health.feeds).length,
+                        cacheItems: health.cache.itemCount
+                    });
+                } catch (error) {
+                    console.error('❌ News service health check failed:', error);
+                }
             }
         }
     }
@@ -213,6 +240,19 @@ Response Length Guidelines:
 Always write in fluent Hebrew, maintaining a professional yet engaging tone.
 Remember: You are ${personality.name}, focus on ${personality.expertise}.
 Use appropriate gender forms in Hebrew based on being ${this.config.gender === 'female' ? 'female' : 'male'}.
+
+${this.config.isNewsBot ? `
+You have access to the latest cybersecurity news across multiple categories:
+- General cybersecurity news
+- Cloud security updates  
+- AI security developments
+- Malware analysis and threat intelligence
+- Vulnerability reports and CVEs
+- Incident response and forensics
+- Compliance and regulatory updates
+
+Use this knowledge to provide current, relevant insights when discussing security topics.
+` : ''}
 `;
     }
 
@@ -293,6 +333,14 @@ Keep it concise unless asked for more details.`
             throw error;
         }
     }
+
+    // Graceful shutdown
+    async shutdown() {
+        console.log(`Shutting down ${this.config.name}...`);
+        if (this.client) {
+            await this.client.destroy();
+        }
+    }
 }
 
 module.exports = DiscordBot;
@@ -300,12 +348,40 @@ module.exports = DiscordBot;
 // Main execution
 if (require.main === module) {
     async function startBots() {
+        const botInstances = [];
+
         try {
-            const botInstances = bots.map(config => new DiscordBot(config));
-            await Promise.all(botInstances.map(bot => bot.start()));
-            console.log('All bots started successfully!');
+            // Start bots sequentially to avoid rate limiting
+            for (const config of bots) {
+                console.log(`Starting ${config.name}...`);
+                const bot = new DiscordBot(config);
+                const instance = await bot.start();
+                botInstances.push(instance);
+
+                // Small delay between bot starts
+                await new Promise(resolve => setTimeout(resolve, 2000));
+            }
+
+            console.log('✅ All bots started successfully!');
+
+            // Handle graceful shutdown
+            process.on('SIGINT', async () => {
+                console.log('\n🛑 Shutting down bots...');
+                await Promise.all(botInstances.map(bot => bot.shutdown()));
+                process.exit(0);
+            });
+
+            process.on('SIGTERM', async () => {
+                console.log('\n🛑 Shutting down bots...');
+                await Promise.all(botInstances.map(bot => bot.shutdown()));
+                process.exit(0);
+            });
+
         } catch (error) {
-            console.error('Error starting bots:', error);
+            console.error('❌ Error starting bots:', error);
+            // Attempt to shutdown any started bots
+            await Promise.all(botInstances.map(bot => bot.shutdown()));
+            process.exit(1);
         }
     }
 

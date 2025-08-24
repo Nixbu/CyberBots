@@ -1,12 +1,22 @@
-// src/services/NewsService.js - Improved version
+// src/services/NewsService.js - Fixed version with better date handling
 const Parser = require('rss-parser');
 const schedule = require('node-schedule');
 const rssConfig = require('../config/rssFeeds');
 
 class NewsService {
     constructor(categories = ['cybersecurity']) {
-        this.parser = new Parser();
+        this.parser = new Parser({
+            customFields: {
+                item: [
+                    ['pubDate', 'pubDate'],
+                    ['dc:date', 'dcDate'],
+                    ['published', 'published'],
+                    ['updated', 'updated']
+                ]
+            }
+        });
         this.newsFeeds = this.loadFeedsByCategories(categories);
+
         // Cache settings
         this.cache = {
             news: [],
@@ -18,6 +28,7 @@ class NewsService {
         this.maxRetries = 3;
         this.requestTimeout = 10000; // 10 seconds
         this.duplicateThreshold = 0.8; // 80% similarity threshold
+        this.dateFilterDays = 14; // Extended to 14 days to catch more items
 
         // Statistics
         this.stats = {
@@ -26,6 +37,9 @@ class NewsService {
             failedRequests: 0,
             duplicatesFiltered: 0
         };
+
+        // Debug logging for date issues
+        this.debugMode = process.env.NEWS_DEBUG === 'true';
     }
 
     /**
@@ -73,7 +87,7 @@ class NewsService {
     }
 
     /**
-     * Fetch news from a single RSS feed
+     * Fetch news from a single RSS feed with improved date parsing
      */
     async fetchFromFeed(feed) {
         try {
@@ -84,17 +98,35 @@ class NewsService {
             const feedData = await this.parser.parseURL(feed.url);
             clearTimeout(timeoutId);
 
-            return feedData.items.map(item => ({
-                id: this.generateItemId(item),
-                title: this.cleanTitle(item.title),
-                link: item.link,
-                description: item.contentSnippet?.substring(0, 200) || '',
-                date: new Date(item.pubDate),
-                source: feed.name,
-                categories: item.categories || [],
-                // Add content hash for duplicate detection
-                contentHash: this.generateContentHash(item.title, item.contentSnippet)
-            }));
+            const items = feedData.items.map(item => {
+                const parsedDate = this.parseItemDate(item, feed.name);
+
+                return {
+                    id: this.generateItemId(item),
+                    title: this.cleanTitle(item.title),
+                    link: item.link,
+                    description: item.contentSnippet?.substring(0, 200) || item.content?.substring(0, 200) || '',
+                    date: parsedDate,
+                    source: feed.name,
+                    categories: item.categories || [],
+                    feedUrl: feed.url,
+                    // Add content hash for duplicate detection
+                    contentHash: this.generateContentHash(item.title, item.contentSnippet || item.content)
+                };
+            }).filter(item => item.date !== null); // Filter out items with invalid dates
+
+            if (this.debugMode && feed.name === 'Wiz.io') {
+                console.log(`🐛 Debug - Wiz.io items analysis:`);
+                console.log(`   Raw items: ${feedData.items.length}`);
+                console.log(`   Parsed items: ${items.length}`);
+                console.log(`   Sample dates:`, items.slice(0, 3).map(i => ({
+                    title: i.title.substring(0, 50),
+                    date: i.date,
+                    age: this.getAgeInDays(i.date)
+                })));
+            }
+
+            return items;
 
         } catch (error) {
             throw new Error(`Feed fetch failed: ${error.message}`);
@@ -102,31 +134,127 @@ class NewsService {
     }
 
     /**
-     * Process news items - remove duplicates, sort, validate
+     * Enhanced date parsing with multiple fallbacks
+     */
+    parseItemDate(item, feedName) {
+        const dateSources = [
+            item.pubDate,
+            item.published,
+            item.updated,
+            item.dcDate,
+            item.isoDate,
+            item.date
+        ];
+
+        for (const dateStr of dateSources) {
+            if (!dateStr) continue;
+
+            try {
+                let parsedDate;
+
+                // Handle different date formats
+                if (typeof dateStr === 'string') {
+                    // Clean up common date format issues
+                    const cleanDateStr = dateStr
+                        .replace(/\s+\([^)]+\)$/, '') // Remove timezone names in parentheses
+                        .replace(/\s+[A-Z]{3,4}$/, '') // Remove timezone abbreviations
+                        .trim();
+
+                    parsedDate = new Date(cleanDateStr);
+                } else if (dateStr instanceof Date) {
+                    parsedDate = dateStr;
+                } else {
+                    parsedDate = new Date(dateStr);
+                }
+
+                // Validate the parsed date
+                if (parsedDate && !isNaN(parsedDate.getTime())) {
+                    // Check if date is reasonable (not in future, not too old)
+                    const now = new Date();
+                    const oneYearAgo = new Date(now.getFullYear() - 1, now.getMonth(), now.getDate());
+                    const oneDayFuture = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+
+                    if (parsedDate >= oneYearAgo && parsedDate <= oneDayFuture) {
+                        if (this.debugMode && feedName === 'Wiz.io') {
+                            console.log(`✅ Successfully parsed date for ${feedName}: ${dateStr} -> ${parsedDate}`);
+                        }
+                        return parsedDate;
+                    }
+                }
+            } catch (error) {
+                if (this.debugMode) {
+                    console.log(`⚠️ Date parse error for ${feedName}: ${dateStr} - ${error.message}`);
+                }
+                continue;
+            }
+        }
+
+        if (this.debugMode) {
+            console.log(`❌ Failed to parse any date for ${feedName} item:`, {
+                title: item.title?.substring(0, 50),
+                availableDates: dateSources.filter(d => d)
+            });
+        }
+
+        return null;
+    }
+
+    /**
+     * Process news items with improved date filtering
      */
     processNewsItems(newsItems) {
         console.log(`Processing ${newsItems.length} raw news items...`);
 
-        // Remove duplicates
+        // Remove duplicates first
         const uniqueNews = this.removeDuplicates(newsItems);
 
         // Sort by date (newest first)
         const sortedNews = uniqueNews.sort((a, b) => b.date - a.date);
 
-        // Filter out items older than 7 days
-        const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-        const recentNews = sortedNews.filter(item => item.date > weekAgo);
+        // Apply date filter with debug logging
+        const cutoffDate = new Date(Date.now() - this.dateFilterDays * 24 * 60 * 60 * 1000);
+        const recentNews = sortedNews.filter(item => {
+            const isRecent = item.date > cutoffDate;
+
+            if (this.debugMode && !isRecent) {
+                const ageInDays = this.getAgeInDays(item.date);
+                if (ageInDays < 30) { // Only log items that are less than 30 days old
+                    console.log(`🗓️ Filtered out item (${ageInDays} days old): ${item.title.substring(0, 50)}`);
+                }
+            }
+
+            return isRecent;
+        });
 
         // Validate items
         const validNews = recentNews.filter(this.isValidNewsItem.bind(this));
 
+        // Group by source for debug
+        if (this.debugMode) {
+            const sourceStats = {};
+            validNews.forEach(item => {
+                sourceStats[item.source] = (sourceStats[item.source] || 0) + 1;
+            });
+            console.log(`📊 Items per source:`, sourceStats);
+        }
+
         console.log(`📊 Processing results:
         - Original: ${newsItems.length}
         - After deduplication: ${uniqueNews.length}
-        - After date filter: ${recentNews.length}
-        - After validation: ${validNews.length}`);
+        - After date filter (${this.dateFilterDays} days): ${recentNews.length}
+        - After validation: ${validNews.length}
+        - Date cutoff: ${cutoffDate.toISOString()}`);
 
         return validNews;
+    }
+
+    /**
+     * Get age of item in days
+     */
+    getAgeInDays(date) {
+        const now = new Date();
+        const diffMs = now - date;
+        return Math.floor(diffMs / (24 * 60 * 60 * 1000));
     }
 
     /**
@@ -167,13 +295,14 @@ class NewsService {
     getVulnerabilityNews() {
         const vulnerabilityKeywords = [
             'vulnerability', 'exploit', 'cve', 'patch', 'security flaw',
-            'zero-day', 'buffer overflow', 'injection', 'bypass'
+            'zero-day', 'buffer overflow', 'injection', 'bypass', 'rce',
+            'privilege escalation', 'authentication bypass'
         ];
 
         return this.cache.news.filter(item => {
             const content = `${item.title} ${item.description}`.toLowerCase();
             return vulnerabilityKeywords.some(keyword => content.includes(keyword));
-        }).slice(0, 10); // Return top 10 vulnerability news
+        }).slice(0, 10);
     }
 
     /**
@@ -201,7 +330,6 @@ class NewsService {
                 const news = await this.fetchNews();
 
                 if (news.length > 0) {
-                    // Only send if we have new items since last notification
                     const newItems = this.getNewItemsSinceLastNotification();
 
                     if (newItems.length > 0) {
@@ -226,7 +354,7 @@ class NewsService {
     getNewItemsSinceLastNotification() {
         if (!this.lastNotificationTime) {
             this.lastNotificationTime = Date.now();
-            return this.cache.news.slice(0, 1); // Return just the latest
+            return this.cache.news.slice(0, 1);
         }
 
         const lastNotification = new Date(this.lastNotificationTime);
@@ -253,7 +381,7 @@ class NewsService {
             }
         } else {
             console.error(`🚫 Max retries exceeded for ${feed.name}`);
-            feed.retryCount = 0; // Reset for next cycle
+            feed.retryCount = 0;
         }
 
         this.stats.failedRequests++;
@@ -285,7 +413,7 @@ class NewsService {
      * Utility methods
      */
     generateItemId(item) {
-        return `${item.link}_${item.pubDate}`.replace(/[^a-zA-Z0-9]/g, '_');
+        return `${item.link}_${item.pubDate || item.published || Date.now()}`.replace(/[^a-zA-Z0-9]/g, '_');
     }
 
     generateContentHash(title, description) {
@@ -298,7 +426,7 @@ class NewsService {
         for (let i = 0; i < str.length; i++) {
             const char = str.charCodeAt(i);
             hash = ((hash << 5) - hash) + char;
-            hash = hash & hash; // Convert to 32-bit integer
+            hash = hash & hash;
         }
         return Math.abs(hash).toString(36);
     }
@@ -306,8 +434,8 @@ class NewsService {
     cleanTitle(title) {
         if (!title) return '';
         return title.trim()
-            .replace(/^\[.*?\]\s*/, '') // Remove [tags] at the beginning
-            .replace(/\s+/g, ' '); // Normalize whitespace
+            .replace(/^\[.*?\]\s*/, '')
+            .replace(/\s+/g, ' ');
     }
 
     calculateSimilarity(str1, str2) {
@@ -370,12 +498,13 @@ class NewsService {
             ...this.stats,
             cacheSize: this.cache.news.length,
             cacheAge: this.cache.lastUpdate ? Date.now() - this.cache.lastUpdate : null,
-            feedsConfigured: this.newsFeeds.length
+            feedsConfigured: this.newsFeeds.length,
+            dateFilterDays: this.dateFilterDays
         };
     }
 
     /**
-     * Health check method
+     * Enhanced health check method
      */
     async healthCheck() {
         const health = {
@@ -387,7 +516,11 @@ class NewsService {
                 lastUpdate: this.cache.lastUpdate
             },
             feeds: {},
-            stats: this.getStats()
+            stats: this.getStats(),
+            dateFilter: {
+                cutoffDate: new Date(Date.now() - this.dateFilterDays * 24 * 60 * 60 * 1000).toISOString(),
+                filterDays: this.dateFilterDays
+            }
         };
 
         // Test each feed
@@ -396,7 +529,10 @@ class NewsService {
                 const testResult = await this.fetchFromFeed({ ...feed, retryCount: 0 });
                 health.feeds[feed.name] = {
                     status: 'ok',
-                    itemCount: testResult ? testResult.length : 0
+                    itemCount: testResult ? testResult.length : 0,
+                    recentItems: testResult ? testResult.filter(item =>
+                        item.date > new Date(Date.now() - this.dateFilterDays * 24 * 60 * 60 * 1000)
+                    ).length : 0
                 };
             } catch (error) {
                 health.feeds[feed.name] = {
@@ -410,6 +546,9 @@ class NewsService {
         return health;
     }
 
+    /**
+     * Load feeds by categories with validation
+     */
     loadFeedsByCategories(categories) {
         let feeds = [];
 
@@ -419,6 +558,8 @@ class NewsService {
                     ...feed,
                     retryCount: 0
                 }))];
+            } else {
+                console.warn(`⚠️ Category '${category}' not found in RSS config`);
             }
         });
 
@@ -426,6 +567,9 @@ class NewsService {
         return feeds;
     }
 
+    /**
+     * Test RSS feed with enhanced debugging
+     */
     async testRSSFeed(url, name = 'Test Feed') {
         console.log(`🧪 Testing RSS feed: ${name}`);
         console.log(`🔗 URL: ${url}`);
@@ -435,6 +579,20 @@ class NewsService {
             const feedData = await this.parser.parseURL(url);
             const responseTime = Date.now() - startTime;
 
+            // Parse dates for analysis
+            const itemsWithDates = feedData.items?.map(item => {
+                const parsedDate = this.parseItemDate(item, name);
+                return {
+                    ...item,
+                    parsedDate,
+                    ageInDays: parsedDate ? this.getAgeInDays(parsedDate) : null
+                };
+            }) || [];
+
+            const recentItems = itemsWithDates.filter(item =>
+                item.parsedDate && this.getAgeInDays(item.parsedDate) <= this.dateFilterDays
+            );
+
             const result = {
                 success: true,
                 name: name,
@@ -442,20 +600,23 @@ class NewsService {
                 title: feedData.title,
                 description: feedData.description,
                 itemCount: feedData.items?.length || 0,
+                recentItemCount: recentItems.length,
                 responseTime: `${responseTime}ms`,
                 lastItemDate: feedData.items?.[0]?.pubDate || null,
                 language: feedData.language || 'unknown',
-                sampleItems: feedData.items?.slice(0, 3).map(item => ({
+                sampleItems: recentItems.slice(0, 3).map(item => ({
                     title: item.title,
-                    date: item.pubDate
-                })) || []
+                    date: item.pubDate,
+                    parsedDate: item.parsedDate,
+                    age: item.ageInDays
+                }))
             };
 
             console.log('✅ RSS Feed Test Results:');
             console.log(`   Title: ${result.title}`);
-            console.log(`   Items: ${result.itemCount}`);
+            console.log(`   Total Items: ${result.itemCount}`);
+            console.log(`   Recent Items (${this.dateFilterDays} days): ${result.recentItemCount}`);
             console.log(`   Response Time: ${result.responseTime}`);
-            console.log(`   Latest Item: ${result.lastItemDate}`);
 
             return result;
 
@@ -470,35 +631,20 @@ class NewsService {
         }
     }
 
-    async testAllFeeds() {
-        console.log('🔍 Testing all configured RSS feeds...\n');
+    /**
+     * Enable debug mode for troubleshooting
+     */
+    enableDebugMode() {
+        this.debugMode = true;
+        console.log('🐛 Debug mode enabled for NewsService');
+    }
 
-        const results = [];
-
-        for (const feed of this.newsFeeds) {
-            const result = await this.testRSSFeed(feed.url, feed.name);
-            results.push(result);
-
-            // המתנה קצרה בין בדיקות
-            await this.sleep(1000);
-        }
-
-        // סיכום
-        const successful = results.filter(r => r.success).length;
-        const failed = results.filter(r => !r.success).length;
-
-        console.log('\n📊 Test Summary:');
-        console.log(`✅ Successful: ${successful}`);
-        console.log(`❌ Failed: ${failed}`);
-
-        if (failed > 0) {
-            console.log('\n❌ Failed Feeds:');
-            results.filter(r => !r.success).forEach(result => {
-                console.log(`   - ${result.name}: ${result.error}`);
-            });
-        }
-
-        return results;
+    /**
+     * Disable debug mode
+     */
+    disableDebugMode() {
+        this.debugMode = false;
+        console.log('✅ Debug mode disabled for NewsService');
     }
 }
 

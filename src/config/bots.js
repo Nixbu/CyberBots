@@ -1,3 +1,4 @@
+// src/config/bots.js - Updated configuration
 const { GatewayIntentBits } = require('discord.js');
 
 const DISCORD_INTENTS = [
@@ -94,6 +95,8 @@ module.exports = {
                 }
             },
             isNewsBot: true,
+            // Updated to include all cybersecurity categories by default
+            newsCategories: ['cybersecurity', 'cloudsecurity', 'aisecurity', 'malware', 'vulnerabilities'],
             responseChance: 0.6,
             intents: DISCORD_INTENTS
         }
